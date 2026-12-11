@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.6] - 2026-12-11
+
+### Added
+- **Times Made Filter**: The Dishes filter panel has a new "Made at least...times" row with 2+, 3+, 5+ and 10+ chips. It hides dishes made fewer times and works alongside any sort order and the other filters, so you can sort by last made and still only see dishes you make regularly. Tap a selected chip again to clear it.
+
+### Technical
+- "Clear filters" and the "X of Y dishes" count now take the times-made filter into account.
+- Added a Dishes page test for the times-made filter combined with sorting.
+- Updated visible app/export version references to `0.9.6`.
+- Service worker cache version bumped from `dish-diary-static-v7` to `dish-diary-static-v8`.
+
 ## [0.9.5] - 2026-11-26
 
 ### Added

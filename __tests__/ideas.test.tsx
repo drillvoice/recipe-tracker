@@ -179,6 +179,49 @@ test('shows times made and sorts by it', async () => {
   ]);
 });
 
+test('filters dishes by minimum times made while keeping the sort', async () => {
+  const meal = (id: string, mealName: string, day: string) => ({
+    id,
+    mealName,
+    date: {
+      toDate: () => new Date(day),
+      toMillis: () => new Date(day).getTime(),
+    },
+  });
+  (getAllMeals as jest.Mock).mockResolvedValue([
+    meal('1', 'Tacos', '2024-03-10'),
+    meal('2', 'Tacos', '2024-03-12'),
+    meal('3', 'Curry', '2024-03-01'),
+    meal('4', 'Pasta', '2024-03-02'),
+    meal('5', 'Pasta', '2024-03-05'),
+    meal('6', 'Pasta', '2024-03-09'),
+  ]);
+
+  await act(async () => {
+    render(<Page />);
+  });
+
+  const getDishOrder = () =>
+    screen
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => within(row).getAllByRole('cell')[0]?.textContent);
+
+  fireEvent.click(screen.getByText('🔍 Filter'));
+  fireEvent.click(screen.getByRole('button', { name: '2+' }));
+
+  // Curry (made once) drops out; default oldest-first sort is kept
+  expect(getDishOrder()).toEqual(['Pasta', 'Tacos']);
+  expect(screen.getByText('Made 2+ times')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: '3+' }));
+  expect(getDishOrder()).toEqual(['Pasta']);
+
+  // Clicking the selected chip again clears the filter
+  fireEvent.click(screen.getByRole('button', { name: '3+' }));
+  expect(getDishOrder()).toEqual(['Curry', 'Pasta', 'Tacos']);
+});
+
 test('shows message when there are no meals', async () => {
   (getAllMeals as jest.Mock).mockResolvedValue([]);
 

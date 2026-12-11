@@ -5,6 +5,7 @@ import { useIdeas, type Idea } from "@/hooks/useIdeas";
 
 type DateFilterOption = "any" | "7days" | "14days" | "21days" | "28days";
 type TagFilterMode = "OR" | "AND";
+const MIN_MADE_OPTIONS = [2, 3, 5, 10] as const;
 type SortOption = "newest" | "oldest" | "alphabetical" | "mostMade" | "leastMade";
 
 export default function Ideas() {
@@ -13,6 +14,7 @@ export default function Ideas() {
   const [dateFilter, setDateFilter] = useState<DateFilterOption>("any");
   const [sortOrder, setSortOrder] = useState<SortOption>("oldest");
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set());
+  const [minMade, setMinMade] = useState<number | null>(null);
   const [tagFilterMode, setTagFilterMode] = useState<TagFilterMode>("OR");
   const { ideas, isLoading, error, toggleMealVisibility, updateMealTags, renameDishAllInstances, deleteAllInstancesOfDish } = useIdeas();
 
@@ -79,6 +81,11 @@ export default function Ideas() {
       });
     }
 
+    // Filter by how many times the dish has been made
+    if (minMade !== null) {
+      filtered = filtered.filter(idea => idea.count >= minMade);
+    }
+
     // Filter by tags with AND/OR logic
     if (selectedTags.size > 0) {
       if (tagFilterMode === "OR") {
@@ -136,17 +143,18 @@ export default function Ideas() {
     }
 
     return sortedIdeas;
-  }, [ideas, showHidden, dateFilter, selectedTags, tagFilterMode, sortOrder]);
+  }, [ideas, showHidden, dateFilter, minMade, selectedTags, tagFilterMode, sortOrder]);
 
   const hiddenCount = useMemo(() =>
     ideas.filter(i => i.hidden).length,
     [ideas]
   );
 
-  const hasActiveFilters = dateFilter !== "any" || selectedTags.size > 0;
+  const hasActiveFilters = dateFilter !== "any" || minMade !== null || selectedTags.size > 0;
 
   const clearAllFilters = useCallback(() => {
     setDateFilter("any");
+    setMinMade(null);
     setSelectedTags(new Set());
   }, []);
 
@@ -242,6 +250,26 @@ export default function Ideas() {
             </div>
           )}
 
+          {/* Times Made Filter */}
+          <div className="filter-section">
+            <label className="filter-label">
+              Made {minMade !== null ? `${minMade}+ times` : "at least...times"}
+            </label>
+            <div className="date-filter-chips">
+              {MIN_MADE_OPTIONS.map(n => (
+                <button
+                  key={n}
+                  className={`date-filter-chip ${minMade === n ? 'selected' : ''}`}
+                  onClick={() => setMinMade(minMade === n ? null : n)}
+                  aria-pressed={minMade === n}
+                  title={`Only dishes made ${n} or more times`}
+                >
+                  {n}+
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* Tag Filter */}
           {allUniqueTags.length > 0 && (
             <div className="filter-section">
@@ -313,7 +341,7 @@ export default function Ideas() {
       ) : visibleIdeas.length > 0 ? (
         <>
           <p className="subtitle">
-            {dateFilter !== "any" || selectedTags.size > 0 || !showHidden ? (
+            {hasActiveFilters || !showHidden ? (
               <>
                 {visibleIdeas.length} of {ideas.length} dish{ideas.length === 1 ? "" : "es"}
                 {showHidden && hiddenCount > 0 && (
