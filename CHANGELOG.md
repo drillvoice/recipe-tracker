@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.6] - 2026-12-21
+
+### Fixed
+- **Security Updates**: Upgraded the Firebase JS SDK from 13.4.0 to 13.5.1 to pick up a Firestore security fix, and refreshed the rest of the dependency tree to patched releases.
+
+### Technical
+- Cloud Functions package (`functions/`) upgraded to `firebase-admin` 14.7.0 and `firebase-functions` 7.4.1 on Node 22; the stub now uses the modular `firebase-admin/app` API. No functions are deployed, so nothing changes in production. Removed the unused `firebase-functions-test` dev dependency (it does not support `firebase-admin` 14 yet). `npm audit` in `functions/` drops from 54 findings to 0.
+- Updated visible app/export version references to `0.9.6`.
+- Service worker cache version bumped from `dish-diary-static-v7` to `dish-diary-static-v8`.
+
 ## [0.9.5] - 2026-11-26
 
 ### Added
