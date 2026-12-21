@@ -1,6 +1,6 @@
 {
   "name": "dish-diary",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "type": "module",
   "private": true,
   "scripts": {
@@ -17,7 +17,7 @@
   "dependencies": {
     "@tanstack/react-query": "^5.108.4",
     "dompurify": "^3.5.0",
-    "firebase": "^13.4.0",
+    "firebase": "^13.5.1",
     "idb": "^8.0.4",
     "next": "^16.4.6",
     "react": "^19.3.1",
