@@ -65,7 +65,7 @@ export interface SerializableMeal {
 }
 
 export class ExportManager {
-  private static readonly VERSION = '0.9.6';
+  private static readonly VERSION = '0.9.7';
   private static readonly SOURCE = 'dish-diary';
 
   /**

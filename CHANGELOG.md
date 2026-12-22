@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.7] - 2026-12-22
+
+### Fixed
+- **Deleted Dishes Coming Back**: A deleted dish could reappear after the next sync, and a dish deleted on one device could be put back by another. Deletes now stick on every device. Dishes that already came back need deleting once more.
+- **Older Edits Overwriting Newer Ones**: When two devices edited the same dish, an older edit still waiting to upload could replace the newer one in the cloud. The newer edit now wins.
+
+### Technical
+- `mergeCloudMeals` and `applyCloudChanges` in `offline-storage.ts` replace the per-dish merge in `cloud-sync.ts`. Each compares cloud dishes, local dishes and the sync queue in one IndexedDB transaction.
+- A dish and its queued sync operation are written in one transaction, and queue updates no longer read and write in separate steps.
+- The merge reads from the server only (`getDocsFromServer`), and never deletes local dishes when the cloud is empty.
+- Added `__tests__/sync-devices.test.ts`, which syncs two simulated devices through a simulated cloud.
+- Updated visible app/export version references to `0.9.7`.
+- Service worker cache version bumped from `dish-diary-static-v8` to `dish-diary-static-v9`.
+
 ## [0.9.6] - 2026-12-21
 
 ### Fixed

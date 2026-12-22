@@ -91,7 +91,11 @@ Pull requests are welcome! Please ensure `npm test` passes before submitting.
 MIT
 
 ## Sync Logic
-Firestore persistence is enabled in `src/lib/firebase.ts`. Writes are queued locally when offline and synchronized in the background. Conflicts are resolved with a last-write-wins policy using server timestamps.
+Every change is written to IndexedDB with a queue entry. A sync runs when a signed-in user opens the app, when the device comes back online, and on "Sync Now": it reads the account's dishes from the server, merges them with the local ones, then uploads the queue. Changes from other devices also arrive live while the app is open.
+
+- **Edits:** the most recent wins, by the `updatedAtMs` set on the device that made it.
+- **Deleted here:** the queued delete wins over the cloud copy.
+- **Deleted on another device:** a dish that was synced to this account, has nothing queued and is missing from the cloud is removed here. If the cloud is completely empty, nothing is removed and local dishes are uploaded.
 
 ## Setup Notes
 1. Create `.env.local` with Firebase keys as listed above.

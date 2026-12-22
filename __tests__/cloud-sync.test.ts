@@ -5,11 +5,8 @@ const mockCompleteSyncItem = jest.fn();
 const mockUpdateSyncItem = jest.fn();
 const mockMarkMealSyncState = jest.fn();
 const mockAssignSyncQueueTargetUid = jest.fn();
-const mockGetAllMeals = jest.fn();
-const mockGetMealById = jest.fn();
-const mockSaveMeal = jest.fn();
-const mockUpsertMealFromCloud = jest.fn();
-const mockDeleteMealFromCloud = jest.fn();
+const mockMergeCloudMeals = jest.fn();
+const mockApplyCloudChanges = jest.fn();
 
 jest.mock('@/lib/auth', () => ({
   signInEmail: mockSignInEmail,
@@ -29,21 +26,19 @@ jest.mock('@/lib/firebase', () => ({
 jest.mock('@/lib/offline-storage', () => ({
   addToSyncQueue: jest.fn(),
   assignSyncQueueTargetUid: mockAssignSyncQueueTargetUid,
-  getAllMeals: mockGetAllMeals,
-  getMealById: mockGetMealById,
   getSyncQueue: mockGetSyncQueue,
   markMealSyncState: mockMarkMealSyncState,
   completeSyncItem: mockCompleteSyncItem,
   getSyncQueueCount: jest.fn().mockResolvedValue(0),
-  saveMeal: mockSaveMeal,
-  updateSyncItem: mockUpdateSyncItem,
-  upsertMealFromCloud: mockUpsertMealFromCloud,
-  deleteMealFromCloud: mockDeleteMealFromCloud
+  mealFreshness: (meal: { updatedAtMs: number }) => meal.updatedAtMs,
+  mergeCloudMeals: mockMergeCloudMeals,
+  applyCloudChanges: mockApplyCloudChanges,
+  updateSyncItem: mockUpdateSyncItem
 }));
 
 const mockSetDoc = jest.fn();
 const mockDeleteDoc = jest.fn();
-const mockGetDocs = jest.fn();
+const mockGetDocsFromServer = jest.fn();
 const mockOnSnapshot = jest.fn();
 const mockDoc = jest.fn(() => ({ path: 'x' }));
 const mockCollection = jest.fn(() => ({ path: 'c' }));
@@ -73,7 +68,7 @@ jest.mock('firebase/firestore', () => ({
   collection: mockCollection,
   deleteDoc: mockDeleteDoc,
   doc: mockDoc,
-  getDocs: mockGetDocs,
+  getDocsFromServer: mockGetDocsFromServer,
   onSnapshot: mockOnSnapshot,
   serverTimestamp: jest.fn(() => 'server-ts'),
   setDoc: mockSetDoc,
@@ -86,11 +81,11 @@ describe('cloud-sync', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetSyncQueue.mockResolvedValue([]);
-    mockGetAllMeals.mockResolvedValue([]);
-    mockGetMealById.mockResolvedValue(null);
+    mockMergeCloudMeals.mockResolvedValue(0);
+    mockApplyCloudChanges.mockResolvedValue(0);
     mockSetDoc.mockResolvedValue(undefined);
     mockDeleteDoc.mockResolvedValue(undefined);
-    mockGetDocs.mockResolvedValue({ docs: [] });
+    mockGetDocsFromServer.mockResolvedValue({ docs: [] });
     mockOnSnapshot.mockReturnValue(() => undefined);
   });
 
@@ -191,65 +186,24 @@ describe('cloud-sync', () => {
     expect(rounds.map((round: Array<{ id: string }>) => round.map(i => i.id))).toEqual([['1', '2'], ['3']]);
   });
 
-  test('initialPullAndMerge applies newer cloud data and queues local-only records', async () => {
-    mockGetDocs.mockResolvedValue({
-      docs: [
-        {
-          id: 'cloud-1',
-          data: () => ({
-            mealName: 'Cloud Meal',
-            date: new MockTimestamp(2000),
-            uid: 'uid-1',
-            hidden: false,
-            tags: [],
-            updatedAtMs: 2000
-          })
-        }
-      ]
+  test('initialPullAndMerge merges what the server returns', async () => {
+    mockGetDocsFromServer.mockResolvedValue({
+      docs: [{ id: 'm1', data: () => ({ mealName: 'Pasta', date: new MockTimestamp(2000), updatedAtMs: 2000 }) }]
     });
+    mockMergeCloudMeals.mockResolvedValue(1);
 
-    mockGetAllMeals.mockResolvedValue([
-      {
-        id: 'cloud-1',
-        mealName: 'Local Stale',
-        date: new MockTimestamp(1000),
-        updatedAtMs: 1000
-      },
-      {
-        id: 'local-only',
-        mealName: 'Local New',
-        date: new MockTimestamp(1500),
-        updatedAtMs: 1500
-      }
+    expect(await __private.initialPullAndMerge('uid-1')).toBe(1);
+    expect(mockMergeCloudMeals).toHaveBeenCalledWith('uid-1', [
+      expect.objectContaining({ id: 'm1', mealName: 'Pasta', updatedAtMs: 2000 })
     ]);
+  });
 
-    mockGetMealById.mockImplementation(async (id: string) => {
-      if (id === 'cloud-1') {
-        return {
-          id: 'cloud-1',
-          mealName: 'Local Stale',
-          date: new MockTimestamp(1000),
-          updatedAtMs: 1000
-        };
-      }
-      return null;
-    });
+  test('nothing is merged when the server cannot be read', async () => {
+    mockGetDocsFromServer.mockRejectedValue(new Error('unavailable'));
 
-    const pulled = await __private.initialPullAndMerge('uid-1');
+    const result = await __private.runSignedInSync('uid-1');
 
-    expect(pulled).toBe(1);
-    expect(mockUpsertMealFromCloud).toHaveBeenCalled();
-    expect(mockSaveMeal).toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'local-only', uid: 'uid-1', pending: true }),
-      { skipSyncQueue: false, preserveTimestamp: true }
-    );
-    // The stale local copy of cloud-1 must not overwrite the fresher cloud version
-    expect(mockSaveMeal).not.toHaveBeenCalledWith(
-      expect.objectContaining({ id: 'cloud-1' }),
-      expect.anything()
-    );
-    expect(mockSaveMeal).toHaveBeenCalledTimes(1);
-    // Local copies come from one getAllMeals read, not per-meal lookups
-    expect(mockGetMealById).not.toHaveBeenCalled();
+    expect(result.errors).toEqual(['unavailable']);
+    expect(mockMergeCloudMeals).not.toHaveBeenCalled();
   });
 });

@@ -3,7 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDocs,
+  getDocsFromServer,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -14,17 +14,15 @@ import {
 import { auth, db, isFirebaseConfigured } from './firebase';
 import { sendReset, signInEmail, signOutUser, signUpEmail } from './auth';
 import {
+  applyCloudChanges,
   assignSyncQueueTargetUid,
   completeSyncItem,
-  getAllMeals,
-  getMealById,
   getSyncQueue,
   getSyncQueueCount,
   markMealSyncState,
-  saveMeal,
+  mealFreshness,
+  mergeCloudMeals,
   updateSyncItem,
-  upsertMealFromCloud,
-  deleteMealFromCloud,
   type Meal,
   type SyncItem
 } from './offline-storage';
@@ -71,10 +69,6 @@ function isBrowserOnline(): boolean {
   return navigator.onLine;
 }
 
-function mealFreshness(meal: Meal): number {
-  return meal.updatedAtMs ?? meal.date.toMillis();
-}
-
 // Payload dates come back from IndexedDB as plain {seconds, nanoseconds}
 // objects; convert them so Firestore stores a real Timestamp, not a map.
 function toTimestamp(date: Meal['date']): Timestamp {
@@ -119,7 +113,7 @@ function buildCloudPayload(meal: Meal, uid: string): Record<string, unknown> {
     uid,
     hidden: meal.hidden || false,
     tags: meal.tags || [],
-    updatedAtMs: meal.updatedAtMs ?? meal.date.toMillis(),
+    updatedAtMs: mealFreshness(meal),
     lastUpdated: serverTimestamp()
   };
 }
@@ -134,79 +128,21 @@ function stopMealListener(): void {
   realtimeConnected = false;
 }
 
-// `local` may be passed when the caller already has the local copy, to skip
-// a per-meal IndexedDB read (null means "known not to exist locally").
-async function applyRemoteMeal(uid: string, meal: Meal, local?: Meal | null): Promise<boolean> {
-  if (local === undefined) {
-    local = await getMealById(meal.id);
-  }
-
-  if (!local || mealFreshness(meal) > mealFreshness(local)) {
-    await upsertMealFromCloud({
-      ...meal,
-      uid,
-      pending: false,
-      syncState: 'synced'
-    });
-    return true;
-  }
-
-  return false;
-}
-
 async function initialPullAndMerge(uid: string): Promise<number> {
   if (!db) {
     return 0;
   }
 
-  const mealCollection = collection(db, 'users', uid, 'meals');
-  const cloudSnapshot = await getDocs(mealCollection);
-  // Read local meals after the network fetch so edits made while it was in
-  // flight are included in the comparison below.
-  const localMeals = await getAllMeals();
-  const cloudMeals = cloudSnapshot.docs.map(parseMealDoc);
-  const cloudMealMap = new Map(cloudMeals.map((meal) => [meal.id, meal]));
-  const localMealMap = new Map(localMeals.map((meal) => [meal.id, meal]));
+  // From the server only: getDocs falls back to Firestore's own cache when the
+  // connection drops, and a dish missing from there has not been deleted.
+  const cloudSnapshot = await getDocsFromServer(collection(db, 'users', uid, 'meals'));
+  const changed = await mergeCloudMeals(uid, cloudSnapshot.docs.map(parseMealDoc));
 
-  let pulled = 0;
-
-  for (const cloudMeal of cloudMeals) {
-    const didApply = await applyRemoteMeal(uid, cloudMeal, localMealMap.get(cloudMeal.id) ?? null);
-    if (didApply) {
-      pulled += 1;
-    }
-  }
-
-  for (const localMeal of localMeals) {
-    const cloudMeal = cloudMealMap.get(localMeal.id);
-    const cloudFreshness = cloudMeal ? mealFreshness(cloudMeal) : -1;
-    const localFresh = mealFreshness(localMeal);
-
-    // A strictly fresher cloud copy was just applied above; re-saving the
-    // stale local snapshot here would overwrite it and push old data back up.
-    if (cloudMeal && cloudFreshness > localFresh) {
-      continue;
-    }
-
-    if (!cloudMeal || localFresh > cloudFreshness || localMeal.uid !== uid) {
-      await saveMeal(
-        {
-          ...localMeal,
-          uid,
-          pending: true,
-          syncState: 'pending',
-          updatedAtMs: localMeal.updatedAtMs ?? localFresh
-        },
-        { skipSyncQueue: false, preserveTimestamp: true }
-      );
-    }
-  }
-
-  if (pulled > 0) {
+  if (changed > 0) {
     notifyMealsChanged();
   }
 
-  return pulled;
+  return changed;
 }
 
 async function pushSyncItem(item: SyncItem, uid: string): Promise<string | null> {
@@ -238,7 +174,7 @@ async function pushSyncItem(item: SyncItem, uid: string): Promise<string | null>
       await setDoc(mealDoc, buildCloudPayload(mealToUpload, targetUid), { merge: true });
     }
 
-    await completeSyncItem(item);
+    await completeSyncItem({ ...item, targetUid });
     return null;
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown sync failure';
@@ -327,30 +263,12 @@ function startRealtimeListener(uid: string): void {
       realtimeConnected = true;
 
       const changes = snapshot.docChanges();
-      // The first snapshot reports every document; read local meals once
-      // instead of issuing one IndexedDB lookup per document.
-      const localMealMap = changes.length > 1
-        ? new Map((await getAllMeals()).map((meal) => [meal.id, meal]))
-        : null;
+      const changed = await applyCloudChanges(uid, {
+        meals: changes.filter((c) => c.type !== 'removed').map((c) => parseMealDoc(c.doc)),
+        removedIds: changes.filter((c) => c.type === 'removed').map((c) => c.doc.id)
+      });
 
-      let changed = false;
-      for (const change of changes) {
-        const id = change.doc.id;
-        if (change.type === 'removed') {
-          await deleteMealFromCloud(id);
-          changed = true;
-          continue;
-        }
-
-        const cloudMeal = parseMealDoc(change.doc);
-        const local = localMealMap ? localMealMap.get(id) ?? null : undefined;
-        const didApply = await applyRemoteMeal(uid, cloudMeal, local);
-        if (didApply) {
-          changed = true;
-        }
-      }
-
-      if (changed) {
+      if (changed > 0) {
         lastSyncAt = Date.now();
         lastError = null;
         notifyMealsChanged();
@@ -541,11 +459,11 @@ export async function getSyncStatus(): Promise<CloudSyncStatus> {
 }
 
 export const __private = {
-  mealFreshness,
   parseMealDoc,
   buildCloudPayload,
   flushSyncQueue,
   initialPullAndMerge,
   planPushRounds,
-  runSignedInSync
+  runSignedInSync,
+  startRealtimeListener
 };
