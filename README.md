@@ -109,4 +109,4 @@ Every change is written to IndexedDB with a queue entry. A sync runs when a sign
 
 ## Deployment
 - **Vercel:** Use the default Next.js build (`npm run build`). No additional configuration is required.
-- **Firebase Hosting:** Run `npm run build:firebase` to generate the static `out` directory expected by the Firebase Hosting workflow.
+- **Firebase Hosting:** Run `npm run build:firebase` to generate the static `out` directory, then deploy by hand. Merging to `main` does not deploy here.

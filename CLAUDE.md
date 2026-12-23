@@ -190,7 +190,7 @@ users/{uid}/
 ```
 
 ### Firebase Cloud Functions
-- Automated deployment via GitHub Actions
+- Not deployed automatically: merging to `main` only deploys the site, through Vercel
 - Node.js 20 runtime with v6 Firebase Functions SDK
 
 ## Key Architectural Patterns
