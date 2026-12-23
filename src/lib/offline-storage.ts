@@ -276,13 +276,24 @@ async function putMergedSyncItem(store: SyncQueueStore, item: SyncEnqueueItem): 
   await store.put(syncItem);
 }
 
-async function enqueueMealSync(
-  dbInstance: IDBPDatabase<RecipeTrackerDB>,
-  item: SyncEnqueueItem
-): Promise<void> {
-  const tx = dbInstance.transaction('sync_queue', 'readwrite');
-  await putMergedSyncItem(tx.store as SyncQueueStore, item);
-  await tx.done;
+type CacheMetaStore = IDBPObjectStore<RecipeTrackerDB, ArrayLike<'meals' | 'sync_queue' | 'cache_meta'>, 'cache_meta', 'readwrite'>;
+
+async function putMealCount(store: CacheMetaStore, mealCount: number): Promise<void> {
+  const existing = await store.get('backup_status') || { key: 'backup_status' };
+  await store.put({ ...existing, mealCount });
+}
+
+// A meal and its queued sync operation are always written in one transaction.
+// Cloud sync decides from the queue what a missing or outdated meal means, so
+// it must never see one without the other.
+function openMealWrite(dbInstance: IDBPDatabase<RecipeTrackerDB>) {
+  const tx = dbInstance.transaction(['meals', 'sync_queue', 'cache_meta'], 'readwrite');
+  return {
+    tx,
+    meals: tx.objectStore('meals'),
+    queue: tx.objectStore('sync_queue') as SyncQueueStore,
+    meta: tx.objectStore('cache_meta') as CacheMetaStore
+  };
 }
 
 // Apply a mutation to every instance of a dish and queue the matching sync
@@ -331,14 +342,14 @@ export async function saveMeal(
   const db = getDb();
   if (!db) return;
 
-  const dbInstance = await db;
-  const existingMeal = await dbInstance.get('meals', meal.id);
+  const { tx, meals, queue, meta } = openMealWrite(await db);
+  const existingMeal = await meals.get(meal.id);
   const mealToSave = withLocalSyncMetadata(meal, existingMeal ?? undefined, options.preserveTimestamp);
 
-  await dbInstance.put('meals', mealToSave);
+  await meals.put(mealToSave);
 
   if (!options.skipSyncQueue) {
-    await enqueueMealSync(dbInstance, {
+    await putMergedSyncItem(queue, {
       entityType: 'meal',
       entityId: mealToSave.id,
       operation: existingMeal ? 'update' : 'create',
@@ -347,9 +358,8 @@ export async function saveMeal(
     });
   }
 
-  await updateCacheMetadata('backup_status', {
-    mealCount: await dbInstance.count('meals')
-  });
+  await putMealCount(meta, await meals.count());
+  await tx.done;
 }
 
 export async function updateMeal(
@@ -360,23 +370,23 @@ export async function updateMeal(
   const db = getDb();
   if (!db) return null;
 
-  const dbInstance = await db;
-  const meal = await dbInstance.get('meals', id);
-  if (meal) {
-    const updatedMeal = withUpdatedSyncMetadata(meal, updates);
-    await dbInstance.put('meals', updatedMeal);
-    if (!options.skipSyncQueue) {
-      await enqueueMealSync(dbInstance, {
-        entityType: 'meal',
-        entityId: updatedMeal.id,
-        operation: 'update',
-        payload: updatedMeal,
-        targetUid: updatedMeal.uid
-      });
-    }
-    return updatedMeal;
+  const { tx, meals, queue } = openMealWrite(await db);
+  const meal = await meals.get(id);
+  if (!meal) return null;
+
+  const updatedMeal = withUpdatedSyncMetadata(meal, updates);
+  await meals.put(updatedMeal);
+  if (!options.skipSyncQueue) {
+    await putMergedSyncItem(queue, {
+      entityType: 'meal',
+      entityId: updatedMeal.id,
+      operation: 'update',
+      payload: updatedMeal,
+      targetUid: updatedMeal.uid
+    });
   }
-  return null;
+  await tx.done;
+  return updatedMeal;
 }
 
 export async function deleteMeal(
@@ -386,22 +396,19 @@ export async function deleteMeal(
   const db = getDb();
   if (!db) return;
 
-  const dbInstance = await db;
-  const existingMeal = await dbInstance.get('meals', id);
+  const { tx, meals, queue, meta } = openMealWrite(await db);
+  const existingMeal = await meals.get(id);
   if (!options.skipSyncQueue && existingMeal) {
-    await enqueueMealSync(dbInstance, {
+    await putMergedSyncItem(queue, {
       entityType: 'meal',
       entityId: id,
       operation: 'delete',
       targetUid: existingMeal.uid
     });
   }
-  await dbInstance.delete('meals', id);
-
-  // Update meal count in metadata
-  await updateCacheMetadata('backup_status', {
-    mealCount: await dbInstance.count('meals')
-  });
+  await meals.delete(id);
+  await putMealCount(meta, await meals.count());
+  await tx.done;
 }
 
 export async function hideMealsByName(
@@ -457,10 +464,7 @@ export async function deleteMealsByName(
     }
   }
 
-  const mealCount = await store.count();
-  const metaStore = tx.objectStore('cache_meta');
-  const existing = await metaStore.get('backup_status') || { key: 'backup_status' };
-  await metaStore.put({ ...existing, mealCount });
+  await putMealCount(tx.objectStore('cache_meta') as CacheMetaStore, await store.count());
 
   await tx.done;
 }
@@ -615,7 +619,13 @@ export async function completeSyncItem(item: SyncItem): Promise<void> {
   if (item.operation !== 'delete') {
     const meal = await mealsStore.get(item.entityId);
     if (meal && meal.updatedAtMs === item.payload?.updatedAtMs) {
-      await mealsStore.put({ ...meal, syncState: 'synced', pending: false });
+      // The uid records which account's cloud holds this copy.
+      await mealsStore.put({
+        ...meal,
+        uid: item.targetUid ?? meal.uid,
+        syncState: 'synced',
+        pending: false
+      });
     }
   }
 
@@ -626,26 +636,27 @@ export async function updateSyncItem(id: string, updates: Partial<SyncItem>): Pr
   const db = getDb();
   if (!db) return;
 
-  const dbInstance = await db;
-  const existing = await dbInstance.get('sync_queue', id);
-  if (!existing) return;
-
-  await dbInstance.put('sync_queue', {
-    ...existing,
-    ...updates,
-    timestamp: updates.timestamp ?? existing.timestamp
-  });
+  const tx = (await db).transaction('sync_queue', 'readwrite');
+  const existing = await tx.store.get(id);
+  if (existing) {
+    await tx.store.put({
+      ...existing,
+      ...updates,
+      timestamp: updates.timestamp ?? existing.timestamp
+    });
+  }
+  await tx.done;
 }
 
 export async function assignSyncQueueTargetUid(uid: string): Promise<void> {
   const db = getDb();
   if (!db) return;
 
-  const dbInstance = await db;
-  const items = await dbInstance.getAll('sync_queue');
-  await Promise.all(
-    items.map(item => dbInstance.put('sync_queue', { ...item, targetUid: uid }))
-  );
+  const tx = (await db).transaction('sync_queue', 'readwrite');
+  for (const item of await tx.store.getAll()) {
+    await tx.store.put({ ...item, targetUid: uid });
+  }
+  await tx.done;
 }
 
 export async function removeSyncItem(id: string): Promise<void> {
@@ -724,36 +735,151 @@ export async function markMealSyncState(
   const db = getDb();
   if (!db) return;
 
-  const dbInstance = await db;
-  const meal = await dbInstance.get('meals', mealId);
-  if (!meal) return;
-
-  await dbInstance.put('meals', {
-    ...meal,
-    syncState,
-    pending
-  });
+  const tx = (await db).transaction('meals', 'readwrite');
+  const meal = await tx.store.get(mealId);
+  if (meal) {
+    await tx.store.put({ ...meal, syncState, pending });
+  }
+  await tx.done;
 }
 
-export async function upsertMealFromCloud(meal: Meal): Promise<void> {
+// === CLOUD MERGE ===
+
+export function mealFreshness(meal: Meal): number {
+  return meal.updatedAtMs ?? meal.date.toMillis();
+}
+
+type MealStore = ReturnType<typeof openMealWrite>['meals'];
+
+// Store a cloud copy unless this device knows better. Returns whether it did.
+async function applyCloudMeal(
+  stores: { meals: MealStore; queue: SyncQueueStore },
+  uid: string,
+  cloudMeal: Meal,
+  local: Meal | undefined,
+  queued: SyncItem | undefined
+): Promise<boolean> {
+  // Deleted here, but the cloud hasn't been told yet. Storing its copy would
+  // bring the dish back.
+  if (queued?.operation === 'delete') return false;
+  if (local && mealFreshness(cloudMeal) <= mealFreshness(local)) return false;
+
+  await stores.meals.put({ ...cloudMeal, uid, pending: false, syncState: 'synced' });
+  // An older local edit has lost; left queued, it would overwrite the cloud.
+  if (queued) await stores.queue.delete(queued.id);
+  return true;
+}
+
+/**
+ * Apply changes reported by the realtime listener. Returns how many meals
+ * changed here. A meal removed from the cloud is removed here too, unless it
+ * has an edit waiting to upload.
+ */
+export async function applyCloudChanges(
+  uid: string,
+  changes: { meals: Meal[]; removedIds: string[] }
+): Promise<number> {
   const db = getDb();
-  if (!db) return;
+  if (!db) return 0;
 
-  const dbInstance = await db;
-  const normalizedMeal: Meal = {
-    ...meal,
-    pending: false,
-    syncState: 'synced'
-  };
+  const { tx, meals, queue, meta } = openMealWrite(await db);
+  const queuedById = new Map((await queue.getAll()).map(item => [item.entityId, item]));
+  let changed = 0;
 
-  await dbInstance.put('meals', normalizedMeal);
-  await updateCacheMetadata('backup_status', {
-    mealCount: await dbInstance.count('meals')
-  });
+  for (const cloudMeal of changes.meals) {
+    const local = await meals.get(cloudMeal.id);
+    const applied = await applyCloudMeal(
+      { meals, queue },
+      uid,
+      cloudMeal,
+      local && normalizeMealDate(local),
+      queuedById.get(cloudMeal.id)
+    );
+    if (applied) changed += 1;
+  }
+
+  for (const id of changes.removedIds) {
+    if (queuedById.has(id) || !(await meals.getKey(id))) continue;
+    await meals.delete(id);
+    changed += 1;
+  }
+
+  if (changed > 0) await putMealCount(meta, await meals.count());
+  await tx.done;
+  return changed;
 }
 
-export async function deleteMealFromCloud(mealId: string): Promise<void> {
-  await deleteMeal(mealId, { skipSyncQueue: true });
+/**
+ * Merge the account's complete set of cloud meals, as read from the server,
+ * with the local ones, and queue uploads for what the cloud lacks. Returns how
+ * many meals the cloud changed here.
+ *
+ * A local meal missing from the cloud is either new here or was deleted on
+ * another device. It was deleted if this account's cloud is known to have held
+ * it (`synced`) and nothing about it is waiting to upload.
+ */
+export async function mergeCloudMeals(uid: string, cloudMeals: Meal[]): Promise<number> {
+  const db = getDb();
+  if (!db) return 0;
+
+  const { tx, meals, queue, meta } = openMealWrite(await db);
+  const queuedById = new Map((await queue.getAll()).map(item => [item.entityId, item]));
+  const localMeals = (await meals.getAll()).map(normalizeMealDate);
+  const localById = new Map(localMeals.map(meal => [meal.id, meal]));
+  const cloudById = new Map(cloudMeals.map(meal => [meal.id, meal]));
+  let changed = 0;
+
+  for (const cloudMeal of cloudMeals) {
+    const applied = await applyCloudMeal(
+      { meals, queue },
+      uid,
+      cloudMeal,
+      localById.get(cloudMeal.id),
+      queuedById.get(cloudMeal.id)
+    );
+    if (applied) changed += 1;
+  }
+
+  for (const local of localMeals) {
+    const cloudMeal = cloudById.get(local.id);
+    if (cloudMeal && mealFreshness(cloudMeal) > mealFreshness(local)) continue;
+
+    const deletedElsewhere =
+      !cloudMeal &&
+      // An entirely empty cloud more likely means its data was lost than that
+      // every dish was deleted, so keep the local copies and upload them.
+      cloudMeals.length > 0 &&
+      local.syncState === 'synced' &&
+      local.uid === uid &&
+      !queuedById.has(local.id);
+    if (deletedElsewhere) {
+      await meals.delete(local.id);
+      changed += 1;
+      continue;
+    }
+
+    if (!cloudMeal || mealFreshness(local) > mealFreshness(cloudMeal) || local.uid !== uid) {
+      const toUpload: Meal = {
+        ...local,
+        uid,
+        pending: true,
+        syncState: 'pending',
+        updatedAtMs: mealFreshness(local)
+      };
+      await meals.put(toUpload);
+      await putMergedSyncItem(queue, {
+        entityType: 'meal',
+        entityId: local.id,
+        operation: 'update',
+        payload: toUpload,
+        targetUid: uid
+      });
+    }
+  }
+
+  await putMealCount(meta, await meals.count());
+  await tx.done;
+  return changed;
 }
 
 // === TAG OPERATIONS ===

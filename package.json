@@ -1,6 +1,6 @@
 {
   "name": "dish-diary",
-  "version": "0.9.6",
+  "version": "0.9.7",
   "type": "module",
   "private": true,
   "scripts": {

@@ -211,7 +211,7 @@ export default function Meals() {
       />
 
       <div className="version-indicator">
-        v0.9.6
+        v0.9.7
       </div>
     </main>
     </>

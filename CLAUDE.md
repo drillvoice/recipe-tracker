@@ -226,6 +226,13 @@ users/{uid}/
 - Tests MUST mock `@/lib/offline-storage` for consistent behavior
 - Single source of truth prevents data consistency issues
 
+### Cloud Sync Rules
+Breaking any of these has lost data or brought deleted dishes back. `README.md` ("Sync Logic") describes how conflicts are resolved.
+- **Write a dish and its sync queue entry in one transaction** (`openMealWrite` in `offline-storage.ts`). Sync uses the queue to tell a deleted dish from a new one.
+- **Never read from IndexedDB and write back in separate steps.** An edit or delete made in between is undone. Await only IndexedDB calls inside a transaction.
+- **Treat a missing cloud dish as deleted only after a server read** (`getDocsFromServer`). `getDocs` can answer from a partial cache.
+- **Test sync changes with `__tests__/sync-devices.test.ts`**, which runs two devices against a simulated cloud.
+
 ### Test Environment Setup
 - `jest.setup.ts` includes required polyfills (window.matchMedia for PWA tests)
 - All tests must mock `@/lib/offline-storage` for storage operations
